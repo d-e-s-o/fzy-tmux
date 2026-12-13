@@ -1,16 +1,19 @@
-// Copyright (C) 2024-2025 Daniel Mueller <deso@posteo.net>
+// Copyright (C) 2024-2026 Daniel Mueller <deso@posteo.net>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::env;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::fs::OpenOptions;
+use std::fs::Permissions;
+use std::fs::set_permissions;
 use std::io;
 use std::io::stdin;
 use std::io::stdout;
 use std::io::Read;
 use std::iter::once;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::exit;
 use std::process::Command;
@@ -25,8 +28,11 @@ use anyhow::Result;
 use libc::mkfifo;
 use libc::mode_t;
 
-use libc::S_IRWXU;
 use tempfile::TempDir;
+
+
+const DIR_MODE: u32 = 0o711;
+const FIFO_MODE: mode_t = 0o666;
 
 
 fn make_fifo(path: &Path, mode: mode_t) -> Result<()> {
@@ -40,6 +46,12 @@ fn make_fifo(path: &Path, mode: mode_t) -> Result<()> {
 
   let rc = unsafe { mkfifo(cpath.as_ptr().cast(), mode) };
   ensure!(rc == 0, "failed to create FIFO at `{}`", path.display());
+
+  // `mkfifo` masks the requested mode with the process' umask. Set
+  // the permissions explicitly to remain independent of it.
+  let permissions = Permissions::from_mode(mode);
+  let () = set_permissions(path, permissions)
+    .with_context(|| format!("failed to set permissions on FIFO `{}`", path.display()))?;
   Ok(())
 }
 
@@ -69,12 +81,16 @@ fn main_impl() -> Result<i32> {
   // Create a bunch of named FIFOs that we can use for communicating
   // with the fzy instance running inside tmux.
   let tmp_dir = TempDir::new().context("failed to create temporary directory")?;
+  let permissions = Permissions::from_mode(DIR_MODE);
+  set_permissions(tmp_dir.path(), permissions)
+    .context("failed to set temporary directory permissions")?;
+
   let fifo_in = tmp_dir.path().join("in");
   let fifo_out = tmp_dir.path().join("out");
   let fifo_ret = tmp_dir.path().join("ret");
 
   for fifo in [&fifo_in, &fifo_out, &fifo_ret] {
-    let () = make_fifo(fifo, S_IRWXU)
+    let () = make_fifo(fifo, FIFO_MODE)
       .with_context(|| format!("failed to create FIFO `{}`", fifo.display()))?;
   }
 
@@ -138,6 +154,26 @@ fn main() -> Result<()> {
 mod tests {
   use super::*;
 
+  use std::fs::metadata;
+
+
+  /// Verify that [`make_fifo`] yields the requested permissions
+  /// regardless of the process' umask value.
+  #[test]
+  fn fifo_permissions_are_umask_independent() {
+    // SAFETY: `umask` always succeeds.
+    let old_umask = unsafe { libc::umask(0o077) };
+
+    let dir = TempDir::new().unwrap();
+    let fifo = dir.path().join("fifo");
+    let () = make_fifo(&fifo, FIFO_MODE).unwrap();
+
+    let mode = metadata(&fifo).unwrap().permissions().mode();
+    // SAFETY: `umask` is always safe to call.
+    unsafe { libc::umask(old_umask) };
+
+    assert_eq!(mode & 0o777, FIFO_MODE);
+  }
 
   /// Make sure that we are able to
   #[test]
