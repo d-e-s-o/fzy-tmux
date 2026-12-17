@@ -109,7 +109,7 @@ fn main_impl() -> Result<i32> {
     .stderr(Stdio::null())
     .args(["set-window-option", "synchronize-panes", "off", ";"])
     .args(["set-window-option", "remain-on-exit", "off", ";"])
-    .args(["split-window", &fzy])
+    .args(["display-popup", "-E", "-w", "60%", "-h", "60%", &fzy])
     .spawn()
     .context("failed to execute `tmux` command")?;
 
