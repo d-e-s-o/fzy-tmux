@@ -1,5 +1,5 @@
-Unreleased
-----------
+0.1.2
+-----
 - Switched to popup display instead of split for displaying the picker
   in
 
